@@ -21,7 +21,15 @@ class Settings:
     max_pdf_bytes: int = 25 * 1024 * 1024
     llm_timeout_seconds: float = 60
     llm_max_output_tokens: int = 400
-    sandbox_llm_max_output_tokens: int = 1200
+    smtp_host: str = "smtp.gmail.com"
+    smtp_port: int = 587
+    smtp_user: str | None = None
+    smtp_password: str | None = None
+    smtp_sender_name: str = "CIDAN Regulatory AI"
+    database_url: str | None = None
+    supabase_url: str = "https://vettckrwudnnvoalvjno.supabase.co"
+    supabase_service_role_key: str | None = None
+    supabase_anon_key: str | None = None
 
     @property
     def llm_configured(self) -> bool:
@@ -38,32 +46,28 @@ def get_settings() -> Settings:
         raise ValueError("LLM_MAX_OUTPUT_TOKENS must be a positive integer.") from exc
     if llm_max_output_tokens < 1:
         raise ValueError("LLM_MAX_OUTPUT_TOKENS must be a positive integer.")
-    try:
-        sandbox_llm_max_output_tokens = int(
-            os.getenv("SANDBOX_LLM_MAX_OUTPUT_TOKENS", "1200")
-        )
-    except ValueError as exc:
-        raise ValueError(
-            "SANDBOX_LLM_MAX_OUTPUT_TOKENS must be a positive integer."
-        ) from exc
-    if sandbox_llm_max_output_tokens < 1:
-        raise ValueError(
-            "SANDBOX_LLM_MAX_OUTPUT_TOKENS must be a positive integer."
-        )
     source_dir = source_dir if source_dir.is_absolute() else ROOT / source_dir
     chroma_dir = chroma_dir if chroma_dir.is_absolute() else ROOT / chroma_dir
     outputs_dir = outputs_dir if outputs_dir.is_absolute() else ROOT / outputs_dir
     return Settings(
         groq_api_key=os.getenv("GROQ_API_KEY") or None,
         cidan_access_token=os.getenv("CIDAN_ACCESS_TOKEN") or None,
-        llm_model=os.getenv("LLM_MODEL", "qwen/qwen3.8-27b"),
+        llm_model=os.getenv("LLM_MODEL", "llama-3.1-8b-instant"),
         embedding_model=os.getenv("EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5"),
         chroma_persist_directory=chroma_dir,
         outputs_directory=outputs_dir,
         source_pdf_directory=source_dir,
         log_level=os.getenv("LOG_LEVEL", "INFO").upper(),
         llm_max_output_tokens=llm_max_output_tokens,
-        sandbox_llm_max_output_tokens=sandbox_llm_max_output_tokens,
+        smtp_host=os.getenv("SMTP_HOST", "smtp.gmail.com"),
+        smtp_port=int(os.getenv("SMTP_PORT", "587")),
+        smtp_user=os.getenv("SMTP_USER") or None,
+        smtp_password=os.getenv("SMTP_PASSWORD") or None,
+        smtp_sender_name=os.getenv("SMTP_SENDER_NAME", "CIDAN Regulatory AI"),
+        database_url=os.getenv("DATABASE_URL") or os.getenv("SUPABASE_DB_URL") or None,
+        supabase_url=os.getenv("SUPABASE_URL", "https://vettckrwudnnvoalvjno.supabase.co"),
+        supabase_service_role_key=os.getenv("SUPABASE_SERVICE_ROLE_KEY") or None,
+        supabase_anon_key=os.getenv("SUPABASE_ANON_KEY") or None,
     )
 
 

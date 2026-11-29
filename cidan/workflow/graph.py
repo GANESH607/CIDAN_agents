@@ -44,30 +44,13 @@ def build_graph() -> Any:
             print(f"[CIDAN PIPELINE] 🚀 Starting Compliance Workflow: {workflow_id}", flush=True)
             print("[INGESTION] 🔄 Ingestion & Vector Retrieval running...", flush=True)
             ingest()
-            from cidan.ingestion.retrieval import retrieve_all
-            # Pass ALL regulatory-type docs AND baseline/policy docs to Agent 1, tagged by role
-            reg_types = ("circular", "amendment", "standalone_document", "unknown")
-            base_types = ("policy_handbook", "baseline_policy")
-
-            all_docs = []
-            for t in reg_types:
-                for doc in retrieve_all(t):
-                    doc.metadata["role"] = "regulatory"
-                    all_docs.append(doc)
-            for t in base_types:
-                for doc in retrieve_all(t):
-                    doc.metadata["role"] = "baseline"
-                    all_docs.append(doc)
-
-            if not all_docs:
-                for doc in retrieve_all(None):
-                    dtype = doc.metadata.get("document_type", "unknown")
-                    doc.metadata["role"] = "baseline" if dtype in base_types else "regulatory"
-                    all_docs.append(doc)
-
-            print(f"[INGESTION] ✅ Ingestion completed: Retrieved {len(all_docs)} passages from vector store.", flush=True)
+            docs = retrieve(
+                "loan approval requirements, obligations, scope, thresholds, actions",
+                "circular", k=16,
+            )
+            print(f"[INGESTION] ✅ Ingestion completed: Retrieved {len(docs)} circular passages from vector store.", flush=True)
             return {
-                "documents": all_docs,
+                "documents": docs,
                 "stage": "ingested",
                 "error": None,
             }
@@ -81,11 +64,9 @@ def build_graph() -> Any:
             doc_count = len(state.get("documents", []))
             print(f"[AGENT 1] 📄 Parsing regulatory circular passages ({doc_count} chunks)...", flush=True)
 
-            results = circular_understanding.run(
-                state["documents"],
-                workflow_id=state.get("workflow_id"),
-            )
+            results = circular_understanding.run(state["documents"])
             obligations = [item.model_dump(mode="json") for item in results]
+
             print(f"[AGENT 1] ✅ AGENT 1 COMPLETED: Extracted {len(obligations)} regulatory obligations successfully!", flush=True)
             for idx, obl in enumerate(obligations[:3], start=1):
                 print(f"[AGENT 1]   • [{obl.get('obligation_id', f'OBL-{idx}')}] {obl.get('clause_id', '')}: {obl.get('text', '')[:90]}...", flush=True)
@@ -99,24 +80,23 @@ def build_graph() -> Any:
             print("\n" + "=" * 80, flush=True)
             print("[AGENT 2] 🤖 AGENT 2 RUNNING: Policy Mapping & Gap Analysis...", flush=True)
             obligations = [Obligation.model_validate(item) for item in state["obligations"]]
-            from cidan.ingestion.retrieval import retrieve_policy_candidates
+            from cidan.ingestion.retrieval import retrieve
 
             print(f"[AGENT 2] 🔍 Cross-referencing {len(obligations)} obligations against bank internal policy handbook...", flush=True)
+            import time
             findings = []
-            workflow_id = state.get("workflow_id")
             for idx, obligation in enumerate(obligations, start=1):
-                policy_docs = retrieve_policy_candidates(obligation, top_k=8)
-                mapped = policy_mapping.run(
-                    [obligation],
-                    policy_docs,
-                    workflow_id=None,
+                if idx > 1:
+                    time.sleep(0.8)  # Prevent burst rate limiting
+                query = (
+                    f"{obligation.text} {obligation.applicability} "
+                    f"{obligation.product_type} {obligation.required_action}"
                 )
+                policy_docs = retrieve(query, "policy_handbook", k=3)
+                mapped = policy_mapping.run([obligation], policy_docs)
                 findings.extend(mapped)
                 status_label = mapped[0].status if mapped else "requires_human_review"
                 print(f"[AGENT 2]   [{idx}/{len(obligations)}] Obligation {obligation.obligation_id} -> Finding: {status_label}", flush=True)
-
-            if workflow_id:
-                policy_mapping._save_outputs(workflow_id, obligations, findings)
 
             findings_json = [item.model_dump(mode="json") for item in findings]
             print(f"[AGENT 2] ✅ AGENT 2 COMPLETED: Identified {len(findings_json)} policy gaps and alignment findings!", flush=True)
@@ -130,13 +110,11 @@ def build_graph() -> Any:
             print("\n" + "=" * 80, flush=True)
             print("[AGENT 3] 🤖 AGENT 3 RUNNING: Rule Authoring & Synthesis...", flush=True)
             findings = [PolicyFinding.model_validate(item) for item in state["findings"]]
-            workflow_id = state.get("workflow_id")
             print(f"[AGENT 3] ✍️ Synthesizing declarative rule proposals for {len(findings)} findings...", flush=True)
 
-            proposals = rule_authoring.run(
-                state["obligations"], findings, workflow_id=workflow_id
-            )
+            proposals = rule_authoring.run(state["obligations"], findings)
             proposals_json = [item.model_dump(mode="json") for item in proposals]
+
             print(f"[AGENT 3] ✅ AGENT 3 COMPLETED: Authored {len(proposals_json)} compliance rule proposals!", flush=True)
             for idx, p in enumerate(proposals_json[:3], start=1):
                 print(f"[AGENT 3]   • Rule {p.get('rule_id', idx)}: {p.get('title', 'Rule Proposal')} (Status: {p.get('status', 'draft')})", flush=True)
@@ -150,24 +128,21 @@ def build_graph() -> Any:
             print("\n" + "=" * 80, flush=True)
             print("[AGENT 4] 🤖 AGENT 4 RUNNING: Testing & Sandbox Validation...", flush=True)
             from cidan.models import RuleProposal
-            tested = []
+
+            proposals = [RuleProposal.model_validate(p) for p in state["proposals"]]
+            print(f"[AGENT 4] 🧪 Generating and executing synthetic validation test suites for {len(proposals)} rules...", flush=True)
+
             summaries = []
-            sandbox_suites = []
-
-            print(f"[AGENT 4] 🧪 Generating and executing synthetic validation test suites for {len(state['proposals'])} rules...", flush=True)
-            for idx, proposal_data in enumerate(state["proposals"], start=1):
-                proposal_model = RuleProposal.model_validate(proposal_data)
-                summary = testing_validation.run(proposal_model)
+            for idx, proposal in enumerate(proposals, start=1):
+                summary = testing_validation.run(proposal)
                 summaries.append(summary)
-                print(f"[AGENT 4]   [{idx}/{len(state['proposals'])}] Rule {proposal_model.rule_id}: {summary.total} tests executed (Passed: {summary.passed}, Failed: {summary.failed})", flush=True)
+                print(f"[AGENT 4]   [{idx}/{len(proposals)}] Rule {proposal.rule_id}: {summary.total} tests executed (Passed: {summary.passed}, Failed: {summary.failed})", flush=True)
 
-                updated = dict(proposal_data)
-                updated["status"] = "draft"
+            tested = []
+            for proposal, summary in zip(state["proposals"], summaries):
+                updated = dict(proposal)
+                updated["status"] = "validated" if summary.failed == 0 and summary.invalid == 0 else "draft"
                 tested.append(updated)
-                if summary.sandbox_suite_id:
-                    from cidan.sandbox.service import get_suite
-
-                    sandbox_suites.append(get_suite(summary.sandbox_suite_id))
 
             total_cases = sum(s.total for s in summaries)
             total_passed = sum(s.passed for s in summaries)
@@ -176,7 +151,6 @@ def build_graph() -> Any:
             return {
                 "proposals": tested,
                 "tests": [item.model_dump(mode="json") for item in summaries],
-                "sandbox_suites": sandbox_suites,
                 "stage": "tested",
             }
         except Exception as exc:
@@ -193,7 +167,6 @@ def build_graph() -> Any:
                 [PolicyFinding.model_validate(item) for item in state["findings"]],
                 [RuleProposal.model_validate(item) for item in state["proposals"]],
                 [TestSummary.model_validate(item) for item in state["tests"]],
-                state.get("sandbox_suites", []),
             )
             print("[REPORTING] ✅ REPORTING AGENT COMPLETED: Executive summary, risk metrics, and audit pack synthesized!", flush=True)
             print("=" * 80, flush=True)
